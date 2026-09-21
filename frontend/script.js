@@ -811,7 +811,7 @@ function buildHitGrid() {
     const BASE_H = mapBaseHeight;
 
     Object.values(LOCATIONS).forEach(g => {
-        let { id, ids: groupIds, start, end, direction = 'horizontal', label, layout, invert, x, y, w, h } = g;
+        let { id, ids: groupIds, start, end, direction = 'horizontal', label, layout, invert, flip, x, y, w, h } = g;
         
         let ids = [];
         if (id) ids = [id.toString()];
@@ -839,8 +839,13 @@ function buildHitGrid() {
 
         if (isDouble) {
             const m = Math.ceil(ids.length / 2);
-            ids = invert ? [...ids.slice(m).reverse(), ...ids.slice(0, m)] : [...ids.slice(0, m), ...ids.slice(m).reverse()];
-        } else if (invert) ids.reverse();
+            const A = ids.slice(0, m), B = ids.slice(m);
+            let first, second;
+            if (invert) { first = [...B].reverse(); second = [...A]; }
+            else { first = [...A]; second = [...B].reverse(); }
+            if (flip) { first.reverse(); second.reverse(); }
+            ids = [...first, ...second];
+        } else if (invert || flip) ids.reverse();
 
         const GAP = 2;
         const seatW = (boxW - (GAP * (cols - 1))) / cols;

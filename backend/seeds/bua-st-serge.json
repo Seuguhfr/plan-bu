@@ -97,7 +97,9 @@
         "layout": "double",
         "direction": "vertical",
         "start": 3072,
-        "end": 3079
+        "end": 3079,
+        "invert": true,
+        "flip": true
     },
     "3080-3085": {
         "x": "41.150",

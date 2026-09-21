@@ -1,0 +1,258 @@
+<!-- LOCAL ONLY - DO NOT DEPLOY. Run via: python3 -m http.server from repo root, then open /tools/order-fix.html -->
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Order fix (local)</title>
+<style>
+  body { font-family: sans-serif; margin: 0; background: #0f172a; color: #f8fafc; display: flex; flex-direction: column; height: 100vh; }
+  header { display: flex; gap: 12px; align-items: center; padding: 10px 14px; background: #1e293b; border-bottom: 1px solid #334155; }
+  header select, header button { background: #334155; color: #fff; border: 1px solid #475569; border-radius: 6px; padding: 6px 10px; }
+  main { display: flex; flex: 1; overflow: hidden; }
+  #canvasWrap { flex: 1; overflow: auto; background: #020617; display: flex; align-items: flex-start; justify-content: center; }
+  canvas { max-width: 100%; cursor: pointer; }
+  aside { width: 320px; background: #1e293b; border-left: 1px solid #334155; padding: 14px; overflow-y: auto; }
+  aside h3 { font-size: 12px; text-transform: uppercase; color: #94a3b8; margin: 0 0 8px; }
+  aside pre { background: #020617; border: 1px solid #334155; border-radius: 6px; padding: 8px; font-size: 12px; overflow-x: auto; }
+  .row { display: flex; gap: 8px; margin: 8px 0; align-items: center; }
+  button.primary { background: #2563eb; border-color: #2563eb; color: #fff; font-weight: 600; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  button { background: #334155; color: #fff; border: 1px solid #475569; border-radius: 6px; padding: 6px 10px; cursor: pointer; }
+  .changed { color: #fbbf24; font-size: 13px; }
+  #fallback { display: none; padding: 8px; background: #451a1a; font-size: 13px; }
+</style>
+</head>
+<body>
+<header>
+  <b>Order fix</b><span style="color:#94a3b8">local only</span>
+  <select id="site">
+    <option value="bua-st-serge">Saint-Serge</option>
+    <option value="bua-provisoire-belle-beille">Belle-Beille</option>
+  </select>
+  <span id="hint" style="color:#94a3b8;font-size:13px">Clique une boîte. invert = permute les côtés, flip = miroir haut-bas, les deux = rotation 180°.</span>
+</header>
+<div id="fallback">Fetch local impossible (file:// ?). Charge les fichiers manuellement :
+  <input type="file" id="jsonFile" accept=".json"> <input type="file" id="imgFile" accept="image/*">
+</div>
+<main>
+  <div id="canvasWrap"><canvas id="c"></canvas></div>
+  <aside>
+    <h3>Boîte sélectionnée</h3>
+    <div id="selKey">—</div>
+    <div class="row">
+      <label><input type="checkbox" id="invert"> invert</label>
+      <label><input type="checkbox" id="flip"> flip</label>
+    </div>
+    <div class="row">
+      <span style="font-size:13px;color:#94a3b8">direction:</span>
+      <button id="dirH">horizontal</button>
+      <button id="dirV">vertical</button>
+    </div>
+    <h3>JSON du bloc</h3>
+    <pre id="snippet">—</pre>
+    <div class="row">
+      <button class="primary" id="copy">Copy bloc</button>
+      <button class="primary" id="save">Save to seeds/…</button>
+      <button id="download">Download</button>
+    </div>
+    <div id="saveStatus" style="font-size:13px;color:#94a3b8"></div>
+    <h3>Modifiés</h3>
+    <div id="changed" class="changed">aucun</div>
+    <h3>Ensuite</h3>
+    <div style="font-size:13px;color:#94a3b8">Save écrit dans <code>backend/seeds/*.json</code>, puis depuis <code>backend/</code> : <code>npm run seats:push</code>. Attendre ~5 min (cache worker) puis hard-refresh.</div>
+  </aside>
+</main>
+<script>
+// Same layout logic as frontend/script.js buildHitGrid (plus boxKey for the tool).
+const SEEDS = {
+  "bua-st-serge": "../backend/seeds/bua-st-serge.json",
+  "bua-provisoire-belle-beille": "../backend/seeds/bua-provisoire-belle-beille.json"
+};
+const MAPS = {
+  "bua-st-serge": "../frontend/assets/map.webp",
+  "bua-provisoire-belle-beille": "../frontend/assets/map-belle-beille.webp"
+};
+let LOCATIONS = {}, SEATS = [], original = {}, selectedKey = null;
+let mapBaseHeight = 1000, mapImage = new Image();
+const canvas = document.getElementById('c'), ctx = canvas.getContext('2d');
+const els = {
+  site: document.getElementById('site'), selKey: document.getElementById('selKey'),
+  invert: document.getElementById('invert'), flip: document.getElementById('flip'),
+  snippet: document.getElementById('snippet'),
+  changed: document.getElementById('changed')
+};
+
+function buildHitGrid() {
+  SEATS = [];
+  const BASE_W = 1600, BASE_H = mapBaseHeight;
+  Object.entries(LOCATIONS).forEach(([boxKey, g]) => {
+    let { id, ids: groupIds, start, end, direction = 'horizontal', layout, invert, flip, x, y, w, h } = g;
+    let ids = [];
+    if (id) ids = [id.toString()];
+    else if (groupIds) ids = [...groupIds];
+    else if (start !== undefined && end !== undefined) {
+      const c = parseInt(end) - parseInt(start) + 1;
+      for (let i = 0; i < c; i++) ids.push((parseInt(start) + i).toString());
+    } else return;
+    if (!ids.length) return;
+    const boxX = (x / 100) * BASE_W, boxY = (y / 100) * BASE_H;
+    const boxW = (w / 100) * BASE_W, boxH = (h / 100) * BASE_H;
+    const isDouble = layout === 'double';
+    let cols = 1, rows = 1;
+    if (direction === 'horizontal') { rows = isDouble ? 2 : 1; cols = isDouble ? Math.ceil(ids.length / 2) : ids.length; }
+    else { cols = isDouble ? 2 : 1; rows = isDouble ? Math.ceil(ids.length / 2) : ids.length; }
+    if (isDouble) {
+      const m = Math.ceil(ids.length / 2);
+      const A = ids.slice(0, m), B = ids.slice(m);
+      let first, second;
+      if (invert) { first = [...B].reverse(); second = [...A]; }
+      else { first = [...A]; second = [...B].reverse(); }
+      if (flip) { first.reverse(); second.reverse(); }
+      ids = [...first, ...second];
+    } else if (invert || flip) ids.reverse();
+    const GAP = 2, seatW = (boxW - GAP * (cols - 1)) / cols, seatH = (boxH - GAP * (rows - 1)) / rows;
+    ids.forEach((seatId, index) => {
+      const col = direction === 'horizontal' ? index % cols : Math.floor(index / rows);
+      const row = direction === 'horizontal' ? Math.floor(index / cols) : index % rows;
+      SEATS.push({ id: seatId, boxKey, boxStartId: ids[0],
+        x: boxX + col * (seatW + GAP), y: boxY + row * (seatH + GAP), w: seatW, h: seatH,
+        boxX, boxY, boxW, boxH });
+    });
+  });
+}
+
+function draw() {
+  canvas.width = 1600; canvas.height = mapBaseHeight;
+  ctx.fillStyle = '#020617'; ctx.fillRect(0, 0, canvas.width, canvas.height);
+  if (mapImage.complete && mapImage.naturalWidth) ctx.drawImage(mapImage, 0, 0, 1600, mapBaseHeight);
+  SEATS.forEach(s => {
+    const sel = LOCATIONS[selectedKey] && s.boxKey === selectedKey;
+    ctx.fillStyle = sel ? 'rgba(37,99,235,0.55)' : 'rgba(16,185,129,0.55)';
+    ctx.fillRect(s.x, s.y, s.w, s.h);
+    ctx.strokeStyle = sel ? '#60a5fa' : 'rgba(255,255,255,0.7)'; ctx.lineWidth = sel ? 3 : 1;
+    ctx.strokeRect(s.x, s.y, s.w, s.h);
+    if (s.w > 14 && s.h > 10) {
+      ctx.fillStyle = '#fff'; ctx.font = `bold ${Math.min(20, Math.max(10, s.h * 0.4))}px sans-serif`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      const short = s.id.replace('Carrel ', 'C').replace(/Carré (duo|groupe) /, '').slice(0, 10);
+      ctx.fillText(short, s.x + s.w / 2, s.y + s.h / 2);
+    }
+  });
+  // outer box outline
+  Object.entries(LOCATIONS).forEach(([k, g]) => {
+    const bx = (g.x / 100) * 1600, by = (g.y / 100) * mapBaseHeight;
+    const bw = (g.w / 100) * 1600, bh = (g.h / 100) * mapBaseHeight;
+    ctx.strokeStyle = k === selectedKey ? '#fbbf24' : 'rgba(251,191,36,0.35)';
+    ctx.setLineDash([8, 4]); ctx.lineWidth = 2; ctx.strokeRect(bx, by, bw, bh); ctx.setLineDash([]);
+  });
+}
+
+function refreshPanel() {
+  if (!selectedKey || !LOCATIONS[selectedKey]) { els.selKey.textContent = '—'; els.snippet.textContent = '—'; return; }
+  const g = LOCATIONS[selectedKey];
+  els.selKey.textContent = selectedKey;
+  els.invert.checked = !!g.invert;
+  els.flip.checked = !!g.flip;
+  els.snippet.textContent = JSON.stringify({ [selectedKey]: g }, null, 2);
+  const changedKeys = Object.keys(LOCATIONS).filter(k => JSON.stringify(LOCATIONS[k]) !== JSON.stringify(original[k]));
+  els.changed.textContent = changedKeys.length ? changedKeys.join(', ') : 'aucun';
+}
+
+async function loadSite(slug) {
+  selectedKey = null;
+  const res = await fetch(SEEDS[slug]);
+  LOCATIONS = await res.json();
+  original = JSON.parse(JSON.stringify(LOCATIONS));
+  await new Promise(resolve => {
+    mapImage.onload = resolve; mapImage.onerror = resolve;
+    mapImage.src = MAPS[slug] + '?t=' + Date.now();
+  });
+  mapBaseHeight = 1600 * (mapImage.naturalHeight / mapImage.naturalWidth || 0.6);
+  buildHitGrid(); draw(); refreshPanel();
+}
+
+canvas.addEventListener('click', e => {
+  const r = canvas.getBoundingClientRect();
+  const wx = (e.clientX - r.left) / r.width * 1600;
+  const wy = (e.clientY - r.top) / r.height * mapBaseHeight;
+  const hit = SEATS.find(s => wx >= s.x && wx <= s.x + s.w && wy >= s.y && wy <= s.y + s.h);
+  if (hit) { selectedKey = hit.boxKey; draw(); refreshPanel(); }
+});
+
+els.invert.addEventListener('change', () => {
+  if (!selectedKey) return;
+  if (els.invert.checked) LOCATIONS[selectedKey].invert = true;
+  else delete LOCATIONS[selectedKey].invert;
+  buildHitGrid(); draw(); refreshPanel();
+});
+els.flip.addEventListener('change', () => {
+  if (!selectedKey) return;
+  if (els.flip.checked) LOCATIONS[selectedKey].flip = true;
+  else delete LOCATIONS[selectedKey].flip;
+  buildHitGrid(); draw(); refreshPanel();
+});
+document.getElementById('dirH').onclick = () => { if (selectedKey) { LOCATIONS[selectedKey].direction = 'horizontal'; buildHitGrid(); draw(); refreshPanel(); } };
+document.getElementById('dirV').onclick = () => { if (selectedKey) { LOCATIONS[selectedKey].direction = 'vertical'; buildHitGrid(); draw(); refreshPanel(); } };
+document.getElementById('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText(els.snippet.textContent); } catch {}
+};
+document.getElementById('download').onclick = () => {
+  downloadJson();
+};
+const saveBtn = document.getElementById('save');
+const saveStatus = document.getElementById('saveStatus');
+const fileHandles = {}; // one handle per site slug
+if (!window.showSaveFilePicker && saveBtn) {
+  saveBtn.style.display = 'none';
+  if (saveStatus) saveStatus.textContent = 'Save direct non supporté par ce navigateur — utilise Download.';
+}
+if (saveBtn) saveBtn.onclick = async () => {
+  const slug = els.site.value;
+  try {
+    let handle = fileHandles[slug];
+    if (!handle) {
+      handle = await window.showSaveFilePicker({
+        suggestedName: slug + '.json',
+        types: [{ description: 'JSON', accept: { 'application/json': ['.json'] } }]
+      });
+      fileHandles[slug] = handle;
+    }
+    const writable = await handle.createWritable();
+    await writable.write(serializeSeeds());
+    await writable.close();
+    original = JSON.parse(JSON.stringify(LOCATIONS));
+    refreshPanel();
+    if (saveStatus) saveStatus.textContent = 'Sauvé ' + new Date().toLocaleTimeString() + ' — pense à npm run seats:push.';
+  } catch (e) {
+    if (e && e.name === 'AbortError') return;
+    if (saveStatus) saveStatus.textContent = 'Save impossible, utilise Download.';
+    downloadJson();
+  }
+};
+function serializeSeeds() {
+  // Match repo style: 4-space indent + ASCII-only (\uXXXX) like the committed seeds.
+  return JSON.stringify(LOCATIONS, null, 4).replace(/[\u0080-\uFFFF]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0')) + '\n';
+}
+function downloadJson() {
+  const blob = new Blob([serializeSeeds()], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = els.site.value + '.json'; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+els.site.addEventListener('change', () => loadSite(els.site.value).catch(() => document.getElementById('fallback').style.display = 'block'));
+loadSite(els.site.value).catch(() => document.getElementById('fallback').style.display = 'block');
+
+// file:// fallback
+document.getElementById('jsonFile').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  LOCATIONS = JSON.parse(await f.text()); original = JSON.parse(JSON.stringify(LOCATIONS));
+  buildHitGrid(); draw(); refreshPanel();
+});
+document.getElementById('imgFile').addEventListener('change', e => {
+  const f = e.target.files[0]; if (!f) return;
+  mapImage.onload = () => { mapBaseHeight = 1600 * (mapImage.naturalHeight / mapImage.naturalWidth); buildHitGrid(); draw(); };
+  mapImage.src = URL.createObjectURL(f);
+});
+</script>
+</body>
+</html>

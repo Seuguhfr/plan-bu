@@ -1,0 +1,15 @@
+{
+  "name": "plan-bu-backend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "seats:push": "wrangler kv key put \"bua-st-serge\" --binding SEATS_KV --remote --path seeds/bua-st-serge.json && wrangler kv key put \"bua-provisoire-belle-beille\" --binding SEATS_KV --remote --path seeds/bua-provisoire-belle-beille.json",
+    "seats:push:st-serge": "wrangler kv key put \"bua-st-serge\" --binding SEATS_KV --remote --path seeds/bua-st-serge.json",
+    "seats:push:belle-beille": "wrangler kv key put \"bua-provisoire-belle-beille\" --binding SEATS_KV --remote --path seeds/bua-provisoire-belle-beille.json",
+    "seats:check": "node -e \"for (const f of ['seeds/bua-st-serge.json','seeds/bua-provisoire-belle-beille.json']) { JSON.parse(require('fs').readFileSync(f,'utf8')); console.log('OK', f); }\""
+  },
+  "devDependencies": {
+    "wrangler": "^4.136.0"
+  }
+}
