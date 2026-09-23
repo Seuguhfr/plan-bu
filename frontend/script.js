@@ -11,6 +11,9 @@ const SITES = {
         minHour: 8,
         maxHour: 22,
         step: 1,
+        // Per-weekday opening hours [open, close], 0 = Sunday. null = closed.
+        // Normal hours: Mon-Sat 8h30-22h30, Sun 13h-20h.
+        hours: { 0: [13, 20], 1: [8.5, 22.5], 2: [8.5, 22.5], 3: [8.5, 22.5], 4: [8.5, 22.5], 5: [8.5, 22.5], 6: [8.5, 22.5] },
         mapSrc: "./assets/map.webp",
         defaultTypeId: "245"
     },
@@ -21,6 +24,8 @@ const SITES = {
         minHour: 8.5,
         maxHour: 19.5,
         step: 0.5,
+        // Normal hours: Mon-Thu 8h30-19h30, Fri-Sat 8h30-18h, Sun closed.
+        hours: { 0: null, 1: [8.5, 19.5], 2: [8.5, 19.5], 3: [8.5, 19.5], 4: [8.5, 19.5], 5: [8.5, 18], 6: [8.5, 18] },
         mapSrc: "./assets/map-belle-beille.webp",
         defaultTypeId: "5420"
     }
@@ -63,20 +68,69 @@ function getInitialSite() {
     return SITES["bua-st-serge"];
 }
 
-function getInitialHours(site) {
-    const now = new Date();
-    const dec = now.getHours() + (now.getMinutes() >= 30 ? 0.5 : 0);
+function toLocalDateStr(d) {
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+function getDow(dateStr) {
+    const parts = (dateStr || '').split('-').map(Number);
+    if (parts.length !== 3 || parts.some(isNaN)) return new Date().getDay();
+    return new Date(parts[0], parts[1] - 1, parts[2]).getDay();
+}
+
+// Opening bounds [open, close] for a site on a given day, or null if closed.
+function getDayBounds(site, dateStr) {
+    if (site.hours) {
+        const entry = site.hours[getDow(dateStr)];
+        if (entry === null) return null;
+        if (Array.isArray(entry)) return entry;
+    }
+    return [site.minHour, site.maxHour];
+}
+
+function getTimeSpan(site) {
+    return site.slug === 'bua-provisoire-belle-beille' ? 1.0 : 2;
+}
+
+function getInitialHours(site, dateStr, fromOpening = false) {
+    const bounds = getDayBounds(site, dateStr) || [site.minHour, site.maxHour];
+    const [lo, hi] = bounds;
     const step = site.step || 1;
-    let start = Math.max(site.minHour, Math.min(site.maxHour, Math.round(dec / step) * step));
-    let end = Math.max(site.minHour, Math.min(site.maxHour, start + (site.slug === 'bua-provisoire-belle-beille' ? 1.0 : 2)));
+    let start;
+    if (fromOpening) {
+        start = lo;
+    } else {
+        const now = new Date();
+        const dec = now.getHours() + (now.getMinutes() >= 30 ? 0.5 : 0);
+        start = Math.max(lo, Math.min(hi, Math.round(Math.round(dec / step) * step * 100) / 100));
+    }
+    let end = Math.max(lo, Math.min(hi, Math.round((start + getTimeSpan(site)) * 100) / 100));
     if (end < start) end = start;
     return { start, end };
 }
 
+// Sync slider bounds to the selected site + date. Closed days fall back to
+// the site's overall range; the API then reports "Fermé" and the marker hides.
+function refreshBounds() {
+    const bounds = getDayBounds(currentSite, els.dp.value) || [currentSite.minHour, currentSite.maxHour];
+    MIN_HOUR = bounds[0];
+    MAX_HOUR = bounds[1];
+}
+
+function clampWindowToBounds() {
+    const step = currentSite.step || 1;
+    const snap = v => Math.round(Math.round(v / step) * step * 100) / 100;
+    appState.startHour = Math.max(MIN_HOUR, Math.min(MAX_HOUR, snap(appState.startHour)));
+    appState.endHour = Math.max(MIN_HOUR, Math.min(MAX_HOUR, snap(appState.endHour)));
+    if (appState.endHour < appState.startHour) appState.endHour = appState.startHour;
+}
+
 let currentSite = getInitialSite();
-let MIN_HOUR = currentSite.minHour;
-let MAX_HOUR = currentSite.maxHour;
-const initialHours = getInitialHours(currentSite);
+const bootDay = toLocalDateStr(new Date());
+const bootBounds = getDayBounds(currentSite, bootDay) || [currentSite.minHour, currentSite.maxHour];
+let MIN_HOUR = bootBounds[0];
+let MAX_HOUR = bootBounds[1];
+const initialHours = getInitialHours(currentSite, bootDay);
 
 let LOCATIONS = {};
 let AVAILABILITY = {};
@@ -492,6 +546,7 @@ async function init() {
         let t = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
         els.dp.add(new Option(t.charAt(0).toUpperCase() + t.slice(1), localDate));
     }
+    refreshBounds(); // dp defaults to today; keep slider bounds in sync with day hours
 
     // Initialize site selector and document title
     if (els.siteSelector) {
@@ -643,6 +698,8 @@ async function init() {
     });
 
     els.dp.addEventListener('change', () => { 
+        refreshBounds();
+        clampWindowToBounds();
         updateSliderUI(); 
         loadData(); 
         updateTimeMarker();
@@ -684,11 +741,12 @@ async function switchSite(siteSlug, updateUrl = true) {
         localStorage.setItem('bu_selected_site', currentSite.slug);
     } catch (e) {}
 
-    // Clamp and snap active hours to site's bounds and step
-    const step = currentSite.step || 1;
-    appState.startHour = Math.max(MIN_HOUR, Math.min(MAX_HOUR, Math.round(appState.startHour / step) * step));
-    appState.endHour = Math.max(MIN_HOUR, Math.min(MAX_HOUR, Math.round(appState.endHour / step) * step));
-    if (appState.endHour < appState.startHour) appState.endHour = appState.startHour;
+    // Reset the time window for the new library (bounds depend on site + date).
+    // When browsing a future date, start at opening instead of "now".
+    refreshBounds();
+    const fresh = getInitialHours(currentSite, els.dp.value, els.dp.value !== toLocalDateStr(new Date()));
+    appState.startHour = fresh.start;
+    appState.endHour = fresh.end;
     appState.selectedSeatId = null;
 
     els.actionBar?.classList.remove('visible');
@@ -700,6 +758,7 @@ async function switchSite(siteSlug, updateUrl = true) {
 
     await loadConfig();
     updateSliderUI();
+    updateTimeMarker();
     loadData();
     requestRender();
 }
@@ -716,14 +775,17 @@ function clampMap() {
 
 function updateTimeMarker() {
     const now = new Date();
-    const localToday = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const localToday = toLocalDateStr(now);
     
     if (els.dp.value === localToday) {
         const dec = now.getHours() + (now.getMinutes() / 60); 
-        const isSun = isDateSunday(els.dp.value);
-        const start = currentSite.slug === 'bua-st-serge' ? (isSun ? MIN_HOUR : MIN_HOUR + 0.5) : MIN_HOUR;
-        const end = currentSite.slug === 'bua-st-serge' ? (isSun ? MAX_HOUR + 0.5 : MAX_HOUR + 0.5) : MAX_HOUR;
-        if (dec >= start && dec <= end) { 
+        const bounds = getDayBounds(currentSite, els.dp.value);
+        if (!bounds) {
+            els.nowMarker.style.display = 'none';
+            return;
+        }
+        const [start, end] = bounds;
+        if (end > start && dec >= start && dec <= end) { 
             els.nowMarker.style.left = (((dec - start) / (end - start)) * 100) + '%'; 
             els.nowMarker.style.display = 'block'; 
             return; 
