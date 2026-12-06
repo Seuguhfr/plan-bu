@@ -155,10 +155,12 @@ const els = {
     lblEnd: document.getElementById('lblEnd'),
     nowMarker: document.getElementById('nowMarker'),
     viewport: document.getElementById('viewport'),
+    favoritesBar: document.getElementById('favoritesBar'),
     actionBar: document.getElementById('actionBar'),
     barTitle: document.getElementById('barTitle'),
     barAvailability: document.getElementById('barAvailability'),
     barAmenities: document.getElementById('barAmenities'),
+    btnToggleFav: document.getElementById('btnToggleFav'),
     btnCloseAction: document.getElementById('btnCloseAction'),
     btnBook: document.getElementById('btnBook'),
     btnOpenLegend: document.getElementById('btnOpenLegend'),
@@ -186,6 +188,7 @@ const appState = new Proxy({
         if (target[prop] === value) return true;
         target[prop] = value;
         updateMapState();
+        if (prop === 'selectedSeatId') renderFavoritesBar();
         requestRender();
         return true;
     }
@@ -206,6 +209,151 @@ const C_BORDER = 'rgba(255, 255, 255, 0.4)';
 const C_SELECT = '#ffffff';
 const C_PLUG = '#3b82f6';
 const C_LIGHT = 'rgba(253, 224, 71, 0.4)';
+const C_FAV = '#f59e0b';
+const FAVORITES_STORAGE_KEY = 'bu_favorites';
+
+function loadAllFavorites() {
+    try {
+        const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
+        if (!raw) return {};
+        const parsed = JSON.parse(raw);
+        return (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) ? parsed : {};
+    } catch (e) {
+        return {};
+    }
+}
+
+function getSiteFavorites(siteSlug = currentSite.slug) {
+    const all = loadAllFavorites();
+    const list = all[siteSlug];
+    return Array.isArray(list) ? list.map(String) : [];
+}
+
+function isFavoriteSeat(seatId) {
+    if (seatId == null) return false;
+    return getSiteFavorites().includes(String(seatId));
+}
+
+function toggleFavoriteSeat(seatId) {
+    if (seatId == null) return;
+    const id = String(seatId);
+    const all = loadAllFavorites();
+    const current = Array.isArray(all[currentSite.slug]) ? all[currentSite.slug].map(String) : [];
+    const idx = current.indexOf(id);
+    if (idx >= 0) {
+        current.splice(idx, 1);
+    } else {
+        current.push(id);
+    }
+    if (current.length > 0) {
+        all[currentSite.slug] = current;
+    } else {
+        delete all[currentSite.slug];
+    }
+    try {
+        localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(all));
+    } catch (e) {}
+    renderFavoritesBar();
+    updateActionBarUI();
+    requestRender();
+}
+
+function renderFavoritesBar() {
+    const bar = els.favoritesBar;
+    if (!bar) return;
+
+    const favIds = getSiteFavorites();
+    if (favIds.length === 0 || SEATS.length === 0) {
+        bar.replaceChildren();
+        return;
+    }
+
+    const seatById = new Map(SEATS.map(s => [String(s.id), s]));
+    const frag = document.createDocumentFragment();
+
+    favIds.forEach(id => {
+        const seat = seatById.get(id);
+        if (!seat) return;
+
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'fav-pill' + (appState.selectedSeatId === seat.id ? ' selected' : '');
+        const isCarrel = seat.id.toString().startsWith('Carrel');
+        const shortName = isCarrel ? seat.id.replace('Carrel ', 'C') : seat.id;
+        btn.title = isCarrel ? (seat.label || seat.id) : `Place ${seat.id}`;
+
+        const dot = document.createElement('span');
+        dot.className = `fav-dot ${seat.state || 'unknown'}`;
+
+        const label = document.createElement('span');
+        label.textContent = shortName;
+
+        btn.append(dot, label);
+        btn.addEventListener('click', () => {
+            appState.selectedSeatId = seat.id;
+            focusSeat(seat);
+            requestRender();
+        });
+        frag.appendChild(btn);
+    });
+
+    bar.replaceChildren(frag);
+}
+
+let focusAnimId = null;
+
+function cancelFocusAnimation() {
+    if (focusAnimId) {
+        cancelAnimationFrame(focusAnimId);
+        focusAnimId = null;
+    }
+}
+
+function focusSeat(seat) {
+    if (!seat) return;
+    cancelFocusAnimation();
+
+    const viewW = els.viewport.clientWidth;
+    const viewH = els.viewport.clientHeight;
+    const baseScale = viewW / 1600;
+    const targetScale = Math.max(mapState.scale, Math.min(3.5, baseScale * 3.6));
+
+    const seatCx = seat.x + seat.w / 2;
+    const seatCy = seat.y + seat.h / 2;
+    const startX = mapState.x;
+    const startY = mapState.y;
+    const startScale = mapState.scale;
+
+    mapState.scale = targetScale;
+    mapState.x = (viewW / 2) - (seatCx * targetScale);
+    mapState.y = (viewH * 0.42) - (seatCy * targetScale);
+    clampMap();
+    const targetX = mapState.x;
+    const targetY = mapState.y;
+
+    mapState.scale = startScale;
+    mapState.x = startX;
+    mapState.y = startY;
+
+    const duration = 260;
+    const startTime = performance.now();
+
+    const step = (now) => {
+        const t = Math.min(1, (now - startTime) / duration);
+        const ease = 1 - Math.pow(1 - t, 3);
+        mapState.scale = startScale + (targetScale - startScale) * ease;
+        mapState.x = startX + (targetX - startX) * ease;
+        mapState.y = startY + (targetY - startY) * ease;
+        clampMap();
+        requestRender();
+        if (t < 1) {
+            focusAnimId = requestAnimationFrame(step);
+        } else {
+            focusAnimId = null;
+        }
+    };
+    focusAnimId = requestAnimationFrame(step);
+}
 
 function isRunningAsApp() {
     return (window.navigator.standalone === true) ||
@@ -292,6 +440,15 @@ function updateActionBarUI() {
 
     els.btnBook.className = `action-btn ${btnClass}`;
     els.btnBook.innerText = btnText;
+
+    if (els.btnToggleFav) {
+        const isFav = isFavoriteSeat(clickedSeat.id);
+        els.btnToggleFav.classList.toggle('active', isFav);
+        els.btnToggleFav.setAttribute('aria-pressed', isFav ? 'true' : 'false');
+        const favLabel = isFav ? 'Retirer des favoris' : 'Ajouter aux favoris';
+        els.btnToggleFav.setAttribute('aria-label', favLabel);
+        els.btnToggleFav.title = favLabel;
+    }
 
     els.actionBar.classList.add('visible');
 }
@@ -691,6 +848,12 @@ async function init() {
         appState.selectedSeatId = null;
     });
 
+    els.btnToggleFav?.addEventListener('click', () => {
+        if (appState.selectedSeatId) {
+            toggleFavoriteSeat(appState.selectedSeatId);
+        }
+    });
+
     els.btnReload.addEventListener('click', () => {
         loadData(true);
         centerMap();
@@ -925,6 +1088,7 @@ function buildHitGrid() {
             });
         });
     });
+    renderFavoritesBar();
 }
 
 function isDateSunday(dateStr) {
@@ -973,6 +1137,7 @@ async function loadData(force = false, retryCount = 0) {
     isFetchingData = false;
     els.btnReload.style.opacity = '1';
     updateMapState();
+    renderFavoritesBar();
     requestRender();
 }
 
@@ -1018,6 +1183,7 @@ function updateMapState() {
         }
     });
     updateActionBarUI();
+    renderFavoritesBar();
 }
 
 let renderPending = false;
@@ -1033,6 +1199,7 @@ function resizeCanvas() {
 }
 
 function centerMap() {
+    cancelFocusAnimation();
     const viewW = els.viewport.clientWidth;
     mapState.scale = viewW / 1600;
     mapState.x = 0;
@@ -1057,6 +1224,19 @@ function startAnimationLoop() {
     animId = requestAnimationFrame(loop);
 }
 
+function drawStar(targetCtx, cx, cy, outerR, innerR) {
+    targetCtx.beginPath();
+    for (let i = 0; i < 10; i++) {
+        const r = i % 2 === 0 ? outerR : innerR;
+        const angle = (Math.PI / 5) * i - Math.PI / 2;
+        const px = cx + Math.cos(angle) * r;
+        const py = cy + Math.sin(angle) * r;
+        if (i === 0) targetCtx.moveTo(px, py);
+        else targetCtx.lineTo(px, py);
+    }
+    targetCtx.closePath();
+}
+
 function draw() {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.fillStyle = C_BG;
@@ -1071,6 +1251,7 @@ function draw() {
     const now = Date.now();
     const drawnPlugs = new Set();
     const drawnLights = new Set();
+    const favSet = new Set(getSiteFavorites());
 
     ctx.lineWidth = 3;
     SEATS.forEach(s => {
@@ -1136,6 +1317,22 @@ function draw() {
             const shortLabel = s.id.replace('Carrel ', 'C');
             ctx.fillText(shortLabel, s.x + s.w / 2, s.y + s.h / 2);
         }
+
+        if (favSet.has(String(s.id))) {
+            const outerR = Math.max(4, Math.min(7.5, Math.min(s.w, s.h) * 0.24));
+            const innerR = outerR * 0.46;
+            const cx = s.x + s.w - outerR - 2;
+            const cy = s.y + outerR + 2;
+            ctx.save();
+            ctx.shadowBlur = 0;
+            ctx.fillStyle = C_FAV;
+            ctx.strokeStyle = '#ffffff';
+            ctx.lineWidth = 1.5;
+            drawStar(ctx, cx, cy, outerR, innerR);
+            ctx.fill();
+            ctx.stroke();
+            ctx.restore();
+        }
     });
 }
 
@@ -1161,8 +1358,19 @@ function setupPointerEvents() {
     let pointerHistory = [];
     let inertiaAnimId = null;
 
+    let lastTouchTap = { x: 0, y: 0, t: 0, prevSelectedSeatId: null };
+    let oneHandZoomPointerId = null;
+    let zoomAnchorClientY = 0;
+    let zoomAnchorX = 0;
+    let zoomAnchorY = 0;
+    let zoomStartScale = 1;
+    let zoomStartVX = 0;
+    let zoomStartVY = 0;
+    let oneHandZoomDidDrag = false;
+
     canvas.addEventListener('wheel', e => {
         e.preventDefault();
+        cancelFocusAnimation();
         cancelAnimationFrame(inertiaAnimId);
         mapState.x -= e.deltaX;
         mapState.y -= e.deltaY;
@@ -1171,7 +1379,29 @@ function setupPointerEvents() {
     }, { passive: false });
 
     canvas.addEventListener('pointerdown', e => {
+        if (oneHandZoomPointerId !== null) return;
+
+        cancelFocusAnimation();
         cancelAnimationFrame(inertiaAnimId);
+
+        if (pointers.size === 0 && e.pointerType === 'touch') {
+            const now = performance.now();
+            if (now - lastTouchTap.t <= 300 && Math.hypot(e.clientX - lastTouchTap.x, e.clientY - lastTouchTap.y) <= 35) {
+                canvas.setPointerCapture(e.pointerId);
+                oneHandZoomPointerId = e.pointerId;
+                oneHandZoomDidDrag = false;
+                zoomAnchorClientY = e.clientY;
+                const r = canvas.getBoundingClientRect();
+                zoomAnchorX = e.clientX - r.left;
+                zoomAnchorY = e.clientY - r.top;
+                zoomStartScale = mapState.scale;
+                zoomStartVX = zoomAnchorX - mapState.x;
+                zoomStartVY = zoomAnchorY - mapState.y;
+                lastTouchTap.t = 0;
+                return;
+            }
+        }
+
         pointers.set(e.pointerId, e);
         canvas.setPointerCapture(e.pointerId);
         
@@ -1180,6 +1410,7 @@ function setupPointerEvents() {
             pointerHistory = [{ x: e.clientX, y: e.clientY, t: performance.now() }];
         } else {
             pointerHistory = []; 
+            lastTouchTap.t = 0;
         }
         wasDragging = false;
 
@@ -1196,6 +1427,29 @@ function setupPointerEvents() {
     });
 
     canvas.addEventListener('pointermove', e => {
+        if (oneHandZoomPointerId !== null) {
+            if (e.pointerId !== oneHandZoomPointerId) return;
+            const dy = e.clientY - zoomAnchorClientY;
+            if (!oneHandZoomDidDrag && Math.abs(dy) > 4) {
+                oneHandZoomDidDrag = true;
+                tooltip.classList.remove('visible');
+                if (appState.selectedSeatId !== lastTouchTap.prevSelectedSeatId) {
+                    appState.selectedSeatId = lastTouchTap.prevSelectedSeatId;
+                }
+            }
+            if (oneHandZoomDidDrag) {
+                const factor = Math.exp(-dy * 0.008);
+                const newScale = Math.max(0.1, Math.min(zoomStartScale * factor, 4));
+                const actualRatio = newScale / zoomStartScale;
+                mapState.scale = newScale;
+                mapState.x = zoomAnchorX - (zoomStartVX * actualRatio);
+                mapState.y = zoomAnchorY - (zoomStartVY * actualRatio);
+                clampMap();
+                requestRender();
+            }
+            return;
+        }
+
         if (pointers.size === 0 && e.pointerType === 'mouse') {
             const hovered = getSeatAt(e.clientX, e.clientY);
             const newId = hovered ? hovered.id : null;
@@ -1203,7 +1457,7 @@ function setupPointerEvents() {
                 hoveredSeatId = newId;
                 canvas.style.cursor = hovered ? 'pointer' : 'grab';
                 if (hovered) {
-                    tooltip.innerText = hovered.label;
+                    tooltip.innerText = (isFavoriteSeat(hovered.id) ? '★ ' : '') + hovered.label;
                     tooltip.classList.add('visible');
                 } else {
                     tooltip.classList.remove('visible');
@@ -1249,16 +1503,31 @@ function setupPointerEvents() {
     });
 
     const handleUp = e => {
+        if (oneHandZoomPointerId !== null) {
+            if (e.pointerId !== oneHandZoomPointerId) return;
+            oneHandZoomPointerId = null;
+            oneHandZoomDidDrag = false;
+            return;
+        }
+
         pointers.delete(e.pointerId);
         
         if (!wasDragging && (e.pointerType !== 'mouse' || pointers.size === 0)) {
+            const prevSelectedSeatId = appState.selectedSeatId;
             const clickedSeat = getSeatAt(e.clientX, e.clientY);
             if (clickedSeat) {
                 appState.selectedSeatId = clickedSeat.id;
             } else {
                 appState.selectedSeatId = null;
             }
+            if (e.pointerType === 'touch') {
+                lastTouchTap = { x: e.clientX, y: e.clientY, t: performance.now(), prevSelectedSeatId };
+            } else {
+                lastTouchTap.t = 0;
+            }
             requestRender();
+        } else if (wasDragging) {
+            lastTouchTap.t = 0;
         }
 
         if (wasDragging && pointers.size === 0) {

@@ -49,6 +49,7 @@
     <div class="viewport" id="viewport">
         <canvas id="mapCanvas"></canvas>
         <div id="canvasTooltip"></div>
+        <div id="favoritesBar" class="favorites-bar" aria-label="Places favorites"></div>
     </div>
 
     <div class="footer-bar">
@@ -63,9 +64,14 @@
     <div id="actionBar" class="action-bar">
         <div class="action-header">
             <h3 class="action-title" id="barTitle">Place --</h3>
-            <button class="action-close" id="btnCloseAction">
-                <svg style="width:16px;height:16px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-            </button>
+            <div class="action-header-actions">
+                <button class="action-fav" id="btnToggleFav" type="button" aria-label="Ajouter aux favoris" aria-pressed="false" title="Ajouter aux favoris">
+                    <svg style="width:18px;height:18px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"></polygon></svg>
+                </button>
+                <button class="action-close" id="btnCloseAction" type="button" aria-label="Fermer">
+                    <svg style="width:16px;height:16px;" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                </button>
+            </div>
         </div>
         <div class="action-details">
             <div class="action-availability" id="barAvailability">Sélectionnez une place</div>
